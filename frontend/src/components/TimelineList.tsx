@@ -2,8 +2,15 @@ import type { ExchangeSummaryItem } from "../types";
 
 interface TimelineListProps {
   items: ExchangeSummaryItem[];
+  issuesOnly: boolean;
+  onFilterChange: (value: boolean) => void;
   selectedId: string | null;
   onSelect: (requestId: string) => void;
+}
+
+export function needsAttention(item: ExchangeSummaryItem) {
+  return item.status_code >= 400 || Boolean(item.error) ||
+    item.potential_waste_usd > 0 || (item.prompt_tokens > 0 && item.cache_hit_rate < 50);
 }
 
 function formatClock(isoTime: string): string {
@@ -33,17 +40,28 @@ function barColor(rate: number): string {
 
 export function TimelineList({
   items,
+  issuesOnly,
+  onFilterChange,
   selectedId,
   onSelect,
 }: TimelineListProps) {
   return (
     <aside className="panel">
       <div className="panel-header">
-        <h2 className="panel-title">对话时间轴（最新在顶）</h2>
+        <h2 className="panel-title">对话时间轴</h2>
         <span className="panel-hint">共 {items.length} 笔</span>
       </div>
 
-      {items.length === 0 ? (
+      <div className="timeline-filter">
+        <div className="choices" role="group" aria-label="筛选对话">
+          <button type="button" aria-pressed={!issuesOnly} onClick={() => onFilterChange(false)}>全部</button>
+          <button type="button" aria-pressed={issuesOnly} onClick={() => onFilterChange(true)}>仅看异常与浪费</button>
+        </div>
+        {issuesOnly && <div className="panel-hint">请求失败、命中低于 50% 或有未命中差价</div>}
+      </div>
+      {items.length === 0 && issuesOnly ? (
+        <div className="empty-state">最近的请求中没有发现异常或未命中差价。</div>
+      ) : items.length === 0 ? (
         <div className="empty-state">
           账本里还没有记录。
           <br />
@@ -64,17 +82,19 @@ export function TimelineList({
               >
                 <div className="item-top">
                   <span className="req-id">#{item.request_id}</span>
-                  <span className={`hit-pill ${level}`}>
+                  {item.status_code >= 400 || item.error ? (
+                    <span className="hit-pill bad">请求失败 · {item.status_code}</span>
+                  ) : <span className={`hit-pill ${level}`}>
                     命中 {item.cache_hit_rate.toFixed(1)}%
-                  </span>
+                  </span>}
                 </div>
 
                 <div className="item-meta">
                   <span>
-                    {item.model || "unknown"} · {formatClock(item.created_at)}
+                    {item.model || "未知模型"} · {formatClock(item.created_at)}
                   </span>
                   <span>
-                    {(item.latency_ms / 1000).toFixed(2)}s · $
+                    {(item.latency_ms / 1000).toFixed(2)} 秒 · $
                     {item.actual_cost_usd.toFixed(6)}
                   </span>
                 </div>
@@ -83,7 +103,7 @@ export function TimelineList({
                   <div
                     className="mini-bar-fill"
                     style={{
-                      width: `${Math.max(4, Math.min(100, item.cache_hit_rate))}%`,
+                      width: `${Math.max(0, Math.min(100, item.cache_hit_rate))}%`,
                       background: barColor(item.cache_hit_rate),
                     }}
                   />

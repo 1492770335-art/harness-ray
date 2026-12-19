@@ -1,5 +1,6 @@
 """统一配置中心：从根目录的 .env 文件或环境变量里安全读取参数。"""
 
+import os
 from pathlib import Path
 
 from dotenv import dotenv_values
@@ -8,7 +9,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # 自动定位到项目根目录（D:\harness-ray）里的 .env 文件，不管从哪启动都能找到
 REPO_ROOT = Path(__file__).resolve().parents[2]
-ENV_FILE_PATH = REPO_ROOT / ".env"
+ENV_FILE_PATH = Path(os.environ.get("HARNESSRAY_ENV_FILE", REPO_ROOT / ".env"))
 
 
 class Settings(BaseSettings):
@@ -23,7 +24,7 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("HARNESSRAY_DEEPSEEK_API_KEY", "DEEPSEEK_API_KEY"),
     )  # 可选兜底密钥：如果来访的 AI 助手没带钥匙，就用这里本地配置的钥匙
     db_path: str = "data/harnessray.db"  # Day 3 本地账本路径
-    mode: str = "xray-readonly"  # 第 1 周固定为“只看不改”零风险模式
+    mode: str = "xray-readonly"  # 每次启动都默认只看不改
     allow_env_hot_reload: bool = True  # 允许保存 .env 后免重启立即读取新密钥
 
     model_config = SettingsConfigDict(

@@ -49,6 +49,21 @@ export interface RecentResponse {
   items: ExchangeSummaryItem[];
 }
 
+export interface ExchangeDetail extends ExchangeSummaryItem {
+  request_body: {
+    messages?: { role: string; content?: unknown; tool_calls?: unknown }[];
+    tools?: unknown[];
+  } | null;
+  response_text: string;
+}
+
+export interface ValveConfig {
+  enabled: boolean;
+  stabilize_tools: boolean;
+  offload_large_tool_outputs: boolean;
+  offload_char_threshold: number;
+}
+
 export interface PrefixSegmentReport {
   label: string;
   role: string;

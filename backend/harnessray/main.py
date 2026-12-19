@@ -18,6 +18,7 @@ from harnessray.config import Settings, settings as default_settings
 from harnessray.pricing import calculate_cost
 from harnessray.proxy import CapturedExchange, ProxyEngine
 from harnessray.storage import SQLiteStore, resolve_db_path
+from harnessray.valve import CompactionValve, ValveConfig
 from harnessray.xray import diagnose_prefix_diff
 
 # 让终端清晰打印每一笔水表读数
@@ -37,6 +38,7 @@ def create_app(
     """工厂函数：组装 HarnessRay 应用（方便生产运行，也方便测试注入模拟上游和临时账本）。"""
     app_settings = custom_settings or default_settings
     store = SQLiteStore(resolve_db_path(app_settings.db_path))
+    valve = CompactionValve(store.db_path.parent / "offload")
 
     def persist_exchange(exchange: CapturedExchange) -> None:
         """容错隔离：即使记账偶发异常，也绝不弄崩正常聊天转发。"""
@@ -48,6 +50,7 @@ def create_app(
 
     proxy_engine = ProxyEngine(
         app_settings,
+        valve=valve,
         transport=transport,
         on_exchange=persist_exchange,
     )
@@ -81,23 +84,35 @@ def create_app(
     app.state.settings = app_settings
     app.state.store = store
     app.state.proxy_engine = proxy_engine
+    app.state.valve = valve
+
+    @app.get("/api/valve/config")
+    async def get_valve_config() -> ValveConfig:
+        """读取本进程的实时瘦身策略。"""
+        return valve.config
+
+    @app.post("/api/valve/config")
+    async def update_valve_config(patch: ValveConfig) -> ValveConfig:
+        """仅修改提交的选项，从下一笔请求起生效。"""
+        return valve.update(patch)
 
     @app.get("/health")
     def health_check() -> dict[str, Any]:
         """机器可读的体检心跳接口。"""
         summary = store.get_summary_stats()
+        enabled = valve.config.enabled
         return {
             "status": "ok",
             "service": "HarnessRay",
             "version": __version__,
-            "mode": app_settings.mode,
+            "mode": "active-compaction" if enabled else app_settings.mode,
             "upstream_base_url": app_settings.upstream_base_url,
             "has_local_api_key": bool(app_settings.resolve_deepseek_api_key()),
             "db_path": str(store.db_path),
             "db_schema_version": store.get_schema_version(),
             "db_journal_mode": store.get_journal_mode(),
             "total_recorded_requests": summary["total_requests"],
-            "message": "门卫室已上岗（只看不改零风险模式 · 永久账本已开启）",
+            "message": f"门卫室已上岗（{'主动瘦身阀已开启' if enabled else '只看不改'} · 永久账本已开启）",
         }
 
     @app.get("/api/recent")
@@ -119,7 +134,7 @@ def create_app(
 
     @app.get("/api/exchanges/{request_id}")
     def exchange_detail(request_id: str) -> dict[str, Any]:
-        """按请求身份证号查看完整详情（含完整原始请求 JSON 与回复正文）。"""
+        """按请求编号查看完整详情（含实际转发的请求 JSON 与回复正文）。"""
         detail = store.get_exchange_detail(request_id)
         if detail is None:
             raise HTTPException(status_code=404, detail=f"未找到编号为 {request_id} 的记录")
@@ -289,7 +304,7 @@ def create_app(
 </head>
 <body>
   <main class="card">
-    <div class="badge"><span class="dot"></span>Day 4 已上线 · 前缀断口 X-Ray 诊断引擎（{db_mode} 账本）</div>
+    <div class="badge"><span class="dot"></span>{'主动瘦身阀已开启' if valve.config.enabled else '只看不改'} · 前缀缓存诊断（{db_mode} 账本）</div>
     <h1>HarnessRay 门卫室已上岗</h1>
     <p>所有穿过这里的对话都会自动记入本地永久账本，关机重启也不丢失，并实时核算前缀缓存省钱额与潜在冤枉钱。</p>
     <section class="kpis">

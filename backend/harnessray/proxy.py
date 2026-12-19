@@ -1,6 +1,4 @@
-"""HarnessRay 透明流式转发引擎（Day 2 核心）：
-只做“收发信 + 悄悄复印记账”，绝不篡改 AI 助手发出的任何内容。
-"""
+"""HarnessRay 流式转发引擎。默认透传原始请求体，按需启用主动瘦身。"""
 
 from __future__ import annotations
 
@@ -15,8 +13,10 @@ from typing import Any
 from fastapi import Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 import httpx
+from starlette.concurrency import run_in_threadpool
 
 from harnessray.config import Settings
+from harnessray.valve import CompactionValve
 
 logger = logging.getLogger("harnessray.proxy")
 
@@ -214,10 +214,12 @@ class ProxyEngine:
         self,
         settings: Settings,
         *,
+        valve: CompactionValve | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
         on_exchange: Callable[[CapturedExchange], None] | None = None,
     ) -> None:
         self.settings = settings
+        self.valve = valve or CompactionValve()
         self.on_exchange = on_exchange
         self._client = httpx.AsyncClient(
             timeout=httpx.Timeout(settings.upstream_timeout_seconds, connect=15.0),
@@ -274,9 +276,11 @@ class ProxyEngine:
         }
 
     async def forward(self, request: Request, target_path: str) -> Response:
-        """接收 AI 助手发来的 HTTP 请求，原封不动转发给上游大模型并流式传回。"""
+        """转发请求，按上游实际收到的内容记账，流式回复仍逐块传回。"""
         request_id = uuid.uuid4().hex[:8]
         start_time = time.perf_counter()
+        config = self.valve.config
+        saved_chars = 0
 
         raw_body = await request.body()
         parsed_body: dict[str, Any] | None = None
@@ -290,8 +294,21 @@ class ProxyEngine:
                     parsed_body = maybe_json
                     req_model = str(maybe_json.get("model") or "")
                     is_stream = bool(maybe_json.get("stream", False))
-            except (UnicodeDecodeError, json.JSONDecodeError):
+            except (ValueError, RecursionError):
                 parsed_body = None
+
+        # 只读时绝不重新编码。启用后也仅在内容确实改变时替换原始字节。
+        if config.enabled and parsed_body is not None:
+            try:
+                compacted, saved = await run_in_threadpool(self.valve.apply, parsed_body, config)
+                if compacted is not parsed_body:
+                    raw_body = json.dumps(
+                        compacted, ensure_ascii=False, separators=(",", ":"), allow_nan=False
+                    ).encode("utf-8")
+                    parsed_body = compacted
+                    saved_chars = saved
+            except (ValueError, RecursionError, OSError):
+                logger.warning("本轮瘦身失败，按原始字节转发")
 
         upstream_url = self._build_upstream_url(target_path, request.url.query)
         upstream_headers = self._build_upstream_headers(request)
@@ -331,6 +348,8 @@ class ProxyEngine:
 
         response_headers = self._filter_response_headers(upstream_resp.headers)
         response_headers["X-HarnessRay-Request-Id"] = request_id
+        if config.enabled:
+            response_headers["X-HarnessRay-Saved-Chars"] = str(saved_chars)
 
         # 分支 1：挤牙膏式流式转发（stream: true 且上游返回 2xx）
         if is_stream and 200 <= upstream_resp.status_code < 300:

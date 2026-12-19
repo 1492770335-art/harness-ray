@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
-import { getExchangeXRay, getLedgerSummary, getRecentExchanges } from "./api";
+import { getExchangeDetail, getExchangeXRay, getLedgerSummary, getRecentExchanges } from "./api";
 import { KpiBar } from "./components/KpiBar";
-import { TimelineList } from "./components/TimelineList";
+import { needsAttention, TimelineList } from "./components/TimelineList";
+import { ValveSwitch } from "./components/ValveSwitch";
 import { XRayPanel } from "./components/XRayPanel";
 import type {
+  ExchangeDetail,
   ExchangeSummaryItem,
   LedgerSummary,
   PrefixDiagnosis,
@@ -12,7 +14,16 @@ import type {
 export default function App() {
   const [summary, setSummary] = useState<LedgerSummary | null>(null);
   const [items, setItems] = useState<ExchangeSummaryItem[]>([]);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [chosenId, setChosenId] = useState<string | null>(null);
+  const [issuesOnly, setIssuesOnly] = useState(false);
+  const visible = issuesOnly ? items.filter(needsAttention) : items;
+  const selectedId = visible.find((item) => item.request_id === chosenId)?.request_id
+    ?? visible[0]?.request_id ?? null;
+  const [detail, setDetail] = useState<ExchangeDetail | null>(null);
+  const [detailFailed, setDetailFailed] = useState(false);
+  const [diagnosisError, setDiagnosisError] = useState(false);
+  const [refresh, setRefresh] = useState(0);
+  const [retry, setRetry] = useState(0);
   const [compareTo, setCompareTo] = useState<string>("");
   const [diagnosis, setDiagnosis] = useState<PrefixDiagnosis | null>(null);
   const [loadingDiagnosis, setLoadingDiagnosis] = useState(false);
@@ -20,6 +31,7 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
 
   const loadDashboard = useCallback(async () => {
+    setRefresh((value) => value + 1);
     try {
       const [sumData, recentData] = await Promise.all([
         getLedgerSummary(),
@@ -28,18 +40,8 @@ export default function App() {
       setSummary(sumData);
       setItems(recentData.items);
       setError(null);
-      setSelectedId((prev) => {
-        if (prev && recentData.items.some((it) => it.request_id === prev)) {
-          return prev;
-        }
-        return recentData.items.length > 0 ? recentData.items[0].request_id : null;
-      });
-    } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : "无法连接本地 HarnessRay 后端，请确认 8787 端口已启动。"
-      );
+    } catch {
+      setError("无法读取账本，请确认本地服务已在 8787 端口启动。");
     }
   }, []);
 
@@ -53,25 +55,38 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [autoRefresh, loadDashboard]);
 
-  // 选中某笔对话或切换对照基准时，拉取 X-Ray 前缀断口诊断
+  // 只在换轮次时取原文，切换对照时复用本轮消息。
   useEffect(() => {
-    if (!selectedId) {
-      setDiagnosis(null);
-      return;
-    }
+    setDetail(null);
+    setDetailFailed(false);
+    if (!selectedId) return;
+    const controller = new AbortController();
+    getExchangeDetail(selectedId, controller.signal)
+      .then((data) => {
+        if (!controller.signal.aborted) setDetail(data);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setDetailFailed(true);
+      });
+    return () => controller.abort();
+  }, [selectedId, retry]);
+
+  useEffect(() => {
+    setDiagnosis(null);
+    setDiagnosisError(false);
+    setLoadingDiagnosis(Boolean(selectedId));
+    if (!selectedId) return;
     let cancelled = false;
-    setLoadingDiagnosis(true);
 
     getExchangeXRay(selectedId, compareTo || null)
       .then((data) => {
         if (!cancelled) {
           setDiagnosis(data);
-          setError(null);
         }
       })
-      .catch((err) => {
+      .catch(() => {
         if (!cancelled) {
-          setError(err instanceof Error ? err.message : "加载 X-Ray 诊断失败");
+          setDiagnosisError(true);
         }
       })
       .finally(() => {
@@ -83,10 +98,10 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [selectedId, compareTo]);
+  }, [selectedId, compareTo, retry]);
 
   const handleSelectRequest = (reqId: string) => {
-    setSelectedId(reqId);
+    setChosenId(reqId);
     setCompareTo(""); // 切到新记录时恢复“自动对照上一轮”
   };
 
@@ -98,27 +113,27 @@ export default function App() {
           <div>
             <h1 className="brand-title">HarnessRay</h1>
             <div className="brand-subtitle">
-              Agent Harness X-Ray · 智能体检仪与前缀缓存透视台
+              前缀缓存与对话成本诊断
             </div>
           </div>
         </div>
 
         <div className="topbar-controls">
-          <span className="pill-badge">
-            <span className="pulse-dot" />
-            只看不改 · 智能水表模式 (BASE_URL: http://127.0.0.1:8787/v1)
-          </span>
+          <ValveSwitch refresh={refresh} />
           <button
             type="button"
             className={`btn ${autoRefresh ? "active" : ""}`}
             onClick={() => setAutoRefresh((v) => !v)}
           >
-            {autoRefresh ? "自动刷新：开 (5s)" : "自动刷新：关"}
+            {autoRefresh ? "每 5 秒刷新" : "自动刷新已关"}
           </button>
           <button
             type="button"
             className="btn"
-            onClick={() => void loadDashboard()}
+            onClick={() => {
+              void loadDashboard();
+              setRetry((value) => value + 1);
+            }}
           >
             立即刷新
           </button>
@@ -126,21 +141,33 @@ export default function App() {
       </header>
 
       {error && <div className="error-banner">⚠️ {error}</div>}
+      {diagnosisError && <div className="error-banner">本轮诊断加载失败，请点击“立即刷新”重试。</div>}
 
       <KpiBar summary={summary} />
 
       <main className="workspace">
         <TimelineList
-          items={items}
+          items={visible}
+          issuesOnly={issuesOnly}
+          onFilterChange={(value) => {
+            setIssuesOnly(value);
+            setChosenId(selectedId);
+            setCompareTo("");
+          }}
           selectedId={selectedId}
           onSelect={handleSelectRequest}
         />
         <XRayPanel
-          diagnosis={diagnosis}
+          diagnosis={diagnosis?.curr_request_id === selectedId ? diagnosis : null}
+          detail={detail?.request_id === selectedId ? detail : null}
+          detailFailed={detailFailed}
           loading={loadingDiagnosis}
           allItems={items}
           compareTo={compareTo}
-          onCompareToChange={setCompareTo}
+          onCompareToChange={(value) => {
+            setChosenId(selectedId);
+            setCompareTo(value);
+          }}
         />
       </main>
     </div>

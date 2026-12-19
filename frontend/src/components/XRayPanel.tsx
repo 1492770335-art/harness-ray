@@ -1,4 +1,8 @@
+import { useState } from "react";
+import { ConversationView, roleLabels } from "./ConversationView";
+import { MonthlyEstimate } from "./MonthlyEstimate";
 import type {
+  ExchangeDetail,
   ExchangeSummaryItem,
   PrefixDiagnosis,
   PrefixSegmentReport,
@@ -6,6 +10,8 @@ import type {
 
 interface XRayPanelProps {
   diagnosis: PrefixDiagnosis | null;
+  detail: ExchangeDetail | null;
+  detailFailed: boolean;
   loading: boolean;
   allItems: ExchangeSummaryItem[];
   compareTo: string;
@@ -18,14 +24,6 @@ const ROLE_COLORS: Record<string, string> = {
   system: "#a78bfa",
   user: "#38bdf8",
   assistant: "#22c55e",
-};
-
-const ROLE_LABELS_ZH: Record<string, string> = {
-  tool: "工具返回结果 (tool)",
-  tool_schema: "工具清单定义 (tools)",
-  system: "系统守则 (system)",
-  user: "用户消息 (user)",
-  assistant: "助手回复 (assistant)",
 };
 
 function segmentStatusText(seg: PrefixSegmentReport): string {
@@ -45,11 +43,14 @@ function segmentStatusText(seg: PrefixSegmentReport): string {
 
 export function XRayPanel({
   diagnosis,
+  detail,
+  detailFailed,
   loading,
   allItems,
   compareTo,
   onCompareToChange,
 }: XRayPanelProps) {
+  const [daily, setDaily] = useState(200);
   const otherCandidates = diagnosis
     ? allItems.filter((item) => item.request_id !== diagnosis.curr_request_id)
     : [];
@@ -59,7 +60,7 @@ export function XRayPanel({
       <div className="panel-header">
         <div>
           <h2 className="panel-title">
-            🔬 前缀缓存 X-Ray 透视台
+            本轮诊断
             {diagnosis ? ` · #${diagnosis.curr_request_id}` : ""}
           </h2>
         </div>
@@ -75,7 +76,7 @@ export function XRayPanel({
             >
               <option value="">
                 自动对照上一轮
-                {diagnosis.prev_request_id ? ` (#${diagnosis.prev_request_id})` : ""}
+                {!compareTo && diagnosis.prev_request_id ? ` (#${diagnosis.prev_request_id})` : ""}
               </option>
               {otherCandidates.map((item) => (
                 <option key={item.request_id} value={item.request_id}>
@@ -91,29 +92,33 @@ export function XRayPanel({
         <div className="empty-state">正在执行逐字前缀比对与肥肉体检...</div>
       ) : !diagnosis ? (
         <div className="empty-state">
-          请在左侧对话时间轴里点击任意一笔请求，右侧立即展开 X 光透视诊断。
+          选择时间轴中的一笔请求，查看对话和费用估算。
         </div>
       ) : (
         <div className="xray-body">
-          {/* 1. 红绿灯破案大横幅 */}
-          <div className={`verdict-banner ${diagnosis.verdict}`}>
-            <div className="verdict-top">
-              <span className="verdict-tag">{diagnosis.verdict_label}</span>
-              {diagnosis.avoidable_waste_usd > 0 && (
-                <span className="waste-badge">
-                  本轮可避免冤枉钱：${diagnosis.avoidable_waste_usd.toFixed(6)}
-                </span>
-              )}
+          <div className="diagnosis-overview">
+            <div className={`verdict-banner ${diagnosis.verdict}`}>
+              <div className="verdict-top">
+                <span className="verdict-tag">{diagnosis.verdict_label}</span>
+                {diagnosis.avoidable_waste_usd > 0 && (
+                  <span className="waste-badge">
+                    本轮可避免 ${diagnosis.avoidable_waste_usd.toFixed(6)}
+                  </span>
+                )}
+              </div>
+              <h2 className="verdict-title">{diagnosis.cause_title}</h2>
+              <details>
+                <summary>查看原因与修复建议</summary>
+                <p className="verdict-desc">{diagnosis.cause_explanation_zh}</p>
+                <div className="advice-box">{diagnosis.advice_zh}</div>
+              </details>
             </div>
-            <h2 className="verdict-title">{diagnosis.cause_title}</h2>
-            <p className="verdict-desc">{diagnosis.cause_explanation_zh}</p>
-            <div className="advice-box">
-              <strong>💡 一句话修复建议：</strong>
-              {diagnosis.advice_zh}
-            </div>
+            <MonthlyEstimate diagnosis={diagnosis} daily={daily} onChange={setDaily} />
           </div>
 
-          {/* 2. 四项核心对比读数 */}
+          <ConversationView key={diagnosis.curr_request_id}
+            diagnosis={diagnosis} detail={detail} failed={detailFailed} />
+
           <div className="metrics-strip">
             <div className="metric-chip">
               <div className="metric-chip-label">云端缓存命中率</div>
@@ -143,10 +148,10 @@ export function XRayPanel({
             </div>
           </div>
 
-          {/* 3. 前缀积木块热力带 */}
+          {/* 按阅读顺序显示工具和对话的匹配状态 */}
           <div className="section-block">
             <div className="section-heading">
-              <h3>前缀积木块扫描（按大模型真实阅读顺序）</h3>
+              <h3>前缀逐段比对</h3>
               <div className="legend">
                 <span className="legend-item">
                   <span className="legend-swatch" style={{ background: "#22c55e" }} />
@@ -173,21 +178,21 @@ export function XRayPanel({
             </div>
           </div>
 
-          {/* 4. 字符级“绿 → 红”犯罪现场显微镜 */}
+          {/* 对照轮和本轮的首处差异 */}
           {diagnosis.first_diff && (
             <div className="section-block">
               <div className="section-heading">
-                <h3>🔍 字符级断口显微镜（大家来找茬现场）</h3>
+                <h3>首处差异对照</h3>
                 <span className="diff-coord">
                   坐标：{diagnosis.first_diff.segment_label} · 第{" "}
-                  {diagnosis.first_diff.char_offset_in_segment} 个字符
+                  {diagnosis.first_diff.char_offset_in_segment + 1} 个字符
                 </span>
               </div>
 
               <div className="diff-boxes">
                 <div className="diff-box">
                   <div className="diff-box-title">
-                    上一轮基准 (#{diagnosis.prev_request_id || "无"})
+                    对照基准 (#{diagnosis.prev_request_id || "无"})
                   </div>
                   <pre className="diff-code">
                     {diagnosis.first_diff.matched_prefix_tail && (
@@ -220,7 +225,7 @@ export function XRayPanel({
             </div>
           )}
 
-          {/* 5. 上下文肥肉占比体检 */}
+          {/* 每个角色的字符占比 */}
           <div className="section-block">
             <div className="section-heading">
               <h3>📦 上下文桌面空间占比（肥肉体检）</h3>
@@ -252,7 +257,7 @@ export function XRayPanel({
                       background: ROLE_COLORS[roleItem.role] || "#64748b",
                     }}
                   />
-                  {ROLE_LABELS_ZH[roleItem.role] || roleItem.role}：
+                  {roleLabels[roleItem.role] || roleItem.role}：
                   {roleItem.share_pct.toFixed(1)}% ({roleItem.chars} 字)
                 </span>
               ))}
